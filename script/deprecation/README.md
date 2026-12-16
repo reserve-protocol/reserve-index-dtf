@@ -12,6 +12,16 @@ A single governance proposal should perform all of the following actions:
 4. **`revokeRole(DEFAULT_ADMIN_ROLE, ownerTimelock)`** — removes governance control from the Folio
 5. **`renounceOwnership()`** on `FolioProxyAdmin` — permanently prevents contract upgrades
 
+Folios below `6.0.0` need one more action at the front: **`setTVLFee(1e12)`**. Their `deprecateFolio()` only sets
+the flag, so without it the Folio TVL fee keeps accruing to the fee recipients with nobody left to turn it off.
+`1e12` is a 0.0001% annual fee, far below the DAO fee floor, so the fee recipients receive nothing and only the
+floor accrues. From `6.0.0` on, `deprecateFolio()` zeroes the fee itself.
+
+Do **not** use `setTVLFee(0)` below `6.0.0`. There, a zero TVL fee together with a zero DAO fee floor underflows in
+fee accounting, and `redeem()` reverts from the next UTC day boundary on. The floor is set in the shared
+`FolioDAOFeeRegistry`; if its owner ever zeroed the per-token floor of such a Folio, the registry could not undo it
+(its setters call `distributeFees()` first) and a deprecated Folio has no admin or upgrade path left.
+
 The admin role revocation must come after all Folio calls that require admin permissions. The ProxyAdmin renounce is separate from Folio role checks, but it should still be the final action because it permanently removes the upgrade path.
 
 ### Post-Deprecation State
@@ -37,11 +47,20 @@ bash script/deprecation/generate-deprecation-proposals.sh
 This generates one Safe Transaction Builder JSON per DTF in `script/deprecation/proposals/`. Each file is a
 single `propose()` call carrying every action for that DTF — one proposal per DTF, no follow-up round.
 
+Pass symbols to regenerate only those files and leave the JSONs of proposals already onchain untouched:
+
+```bash
+bash script/deprecation/generate-deprecation-proposals.sh DFX DGI BGCI CLX
+```
+
 ### Folio Version Caveats
 
 The action set above targets Folio `4.0.0`+ (verified against `4.0.0` and `5.0.0` deployments). Folio `1.0.0`
 has no `deprecateFolio()`; it exposes `killFolio()` (`0x60913997`) / `isKilled()` instead, so a generated
 proposal would revert on execution. Check `folio.version()` before generating.
+
+For `4.0.0` and `5.0.0` Folios, prefix the `generate_proposal` call with `DROP_TVL_FEE=1` so the proposal opens
+with `setTVLFee(1e12)`.
 
 ### Adding a New DTF
 
@@ -146,7 +165,8 @@ FORK_RPC_MAINNET="<archive_rpc>" \
 Beyond the shared post-conditions it asserts, against the JSON itself: the transaction targets the owner
 governor on the right chain, every `revokeRole` names a role the account currently holds, the
 `DEFAULT_ADMIN_ROLE` revoke is the last Folio action, and the ProxyAdmin `renounceOwnership()` closes the
-proposal. Pin `createSelectFork` to a recent block, since the DTF is still live.
+proposal. Set `mustDropTvlFee` for Folios below `6.0.0`: the test then requires the leading `setTVLFee(1e12)`,
+and after execution checks that the fee recipients accrue nothing and that redemption survives a zeroed fee floor. Pin `createSelectFork` to a recent block, since the DTF is still live.
 
 ### 2. Once Submitted (`test/DeprecationProposalFork.t.sol`)
 
@@ -206,6 +226,7 @@ FORK_RPC_MAINNET="<archive_rpc>" FORK_RPC_BASE="<archive_rpc>" \
 
 | Function                                      | Selector     |
 | --------------------------------------------- | ------------ |
+| `setTVLFee(uint256)`                          | `0x9fa0bba4` |
 | `deprecateFolio()`                            | `0x7aeaafb3` |
 | `revokeRole(bytes32,address)`                 | `0xd547741f` |
 | `renounceOwnership()`                         | `0x715018a6` |

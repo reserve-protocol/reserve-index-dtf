@@ -16,6 +16,11 @@ bytes32 constant REBALANCE_MANAGER = keccak256("REBALANCE_MANAGER");
 bytes32 constant AUCTION_LAUNCHER = keccak256("AUCTION_LAUNCHER");
 
 bytes4 constant PROPOSE_SELECTOR = bytes4(keccak256("propose(address[],uint256[],bytes[],string)"));
+bytes4 constant SET_TVL_FEE_SELECTOR = bytes4(keccak256("setTVLFee(uint256)"));
+
+/// @dev D18{1} annual TVL fee that proposals for Folios below 6.0.0 drop to. Not zero: on those versions a zero
+///      TVL fee together with a zero DAO fee floor underflows in fee accounting and bricks redeem().
+uint256 constant DUST_TVL_FEE = 1e12;
 bytes4 constant DEPRECATE_FOLIO_SELECTOR = bytes4(keccak256("deprecateFolio()"));
 bytes4 constant REVOKE_ROLE_SELECTOR = bytes4(keccak256("revokeRole(bytes32,address)"));
 bytes4 constant RENOUNCE_OWNERSHIP_SELECTOR = bytes4(keccak256("renounceOwnership()"));
@@ -295,8 +300,11 @@ abstract contract BaseDeprecationForkTest is Test {
         uint256[] memory values,
         bytes[] memory calldatas
     ) internal view {
-        // 1 deprecate + 1 rebalance manager (optional) + N launchers + 1 admin + 1 renounce
-        uint256 expectedLength = 3 + cfg.auctionLaunchers.length + (cfg.tradingTimelock != address(0) ? 1 : 0);
+        // Folios below 6.0.0 keep charging the TVL fee after deprecateFolio(), so their proposals drop it first
+        uint256 first = _dropsTvlFee(calldatas) ? 1 : 0;
+
+        // 1 drop TVL fee (optional) + 1 deprecate + 1 rebalance manager (optional) + N launchers + 1 admin + 1 renounce
+        uint256 expectedLength = first + 3 + cfg.auctionLaunchers.length + (cfg.tradingTimelock != address(0) ? 1 : 0);
         assertEq(targets.length, expectedLength, string.concat(cfg.symbol, ": unexpected action count"));
         assertEq(values.length, expectedLength, string.concat(cfg.symbol, ": values length mismatch"));
         assertEq(calldatas.length, expectedLength, string.concat(cfg.symbol, ": calldatas length mismatch"));
@@ -305,13 +313,26 @@ abstract contract BaseDeprecationForkTest is Test {
             assertEq(values[i], 0, string.concat(cfg.symbol, ": nonzero value"));
         }
 
-        // first action deprecates the Folio
-        assertEq(targets[0], cfg.folio, string.concat(cfg.symbol, ": action 0 not the Folio"));
-        assertEq(bytes4(calldatas[0]), DEPRECATE_FOLIO_SELECTOR, string.concat(cfg.symbol, ": action 0 not deprecate"));
+        if (first == 1) {
+            assertEq(targets[0], cfg.folio, string.concat(cfg.symbol, ": TVL fee not set on the Folio"));
+            assertEq(
+                abi.decode(_stripSelector(calldatas[0]), (uint256)),
+                DUST_TVL_FEE,
+                string.concat(cfg.symbol, ": TVL fee not dropped to dust")
+            );
+        }
+
+        // then the Folio is deprecated
+        assertEq(targets[first], cfg.folio, string.concat(cfg.symbol, ": deprecate not targeting the Folio"));
+        assertEq(
+            bytes4(calldatas[first]),
+            DEPRECATE_FOLIO_SELECTOR,
+            string.concat(cfg.symbol, ": deprecate action missing")
+        );
 
         // middle actions revoke roles that are currently held
         uint256 lastFolioAction = expectedLength - 2;
-        for (uint256 i = 1; i <= lastFolioAction; i++) {
+        for (uint256 i = first + 1; i <= lastFolioAction; i++) {
             assertEq(targets[i], cfg.folio, string.concat(cfg.symbol, ": revoke not targeting the Folio"));
             assertEq(bytes4(calldatas[i]), REVOKE_ROLE_SELECTOR, string.concat(cfg.symbol, ": not a revokeRole call"));
 
@@ -345,6 +366,11 @@ abstract contract BaseDeprecationForkTest is Test {
             RENOUNCE_OWNERSHIP_SELECTOR,
             string.concat(cfg.symbol, ": last action not renounceOwnership")
         );
+    }
+
+    /// @dev Whether the proposal opens with setTVLFee(), as proposals for Folios below 6.0.0 must
+    function _dropsTvlFee(bytes[] memory calldatas) internal pure returns (bool) {
+        return calldatas.length != 0 && bytes4(calldatas[0]) == SET_TVL_FEE_SELECTOR;
     }
 
     /// @dev Executes the actions the way the timelock would, without waiting on governance

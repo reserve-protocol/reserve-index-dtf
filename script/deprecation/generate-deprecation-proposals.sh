@@ -9,12 +9,33 @@ AUCTION_LAUNCHER="0x13ff1b2625181b311f257c723b5e6d366eb318b212d9dd694c48fcf22765
 OUTDIR="script/deprecation/proposals"
 mkdir -p "$OUTDIR"
 
+# D18{1} annual TVL fee of 0.0001%: far below any DAO fee floor, so fee recipients receive nothing
+DUST_TVL_FEE="1000000000000"
+
 TIMESTAMP=$(date +%s)
+
+# Optional symbol filter: `generate-deprecation-proposals.sh DFX DGI` regenerates only those files, leaving
+# the JSONs of proposals already submitted onchain untouched. No arguments regenerates everything.
+ONLY=("$@")
 
 # generate_proposal <symbol> <chainId> <folio_addr> <owner_governor> <owner_timelock>
 #   <trading_timelock|"none"> <proxy_admin> <auction_launcher1> [auction_launcher2...]
+#
+# Prefix the call with DROP_TVL_FEE=1 for Folios below 6.0.0: their deprecateFolio() only sets the flag, so
+# the TVL fee has to be dropped explicitly while the timelock still holds DEFAULT_ADMIN_ROLE. It is dropped
+# to DUST_TVL_FEE rather than 0, because below 6.0.0 a zero TVL fee combined with a zero DAO fee floor makes
+# fee accounting underflow and every redeem() revert, with nobody left to fix it.
 generate_proposal() {
   local symbol="$1"
+
+  if [[ ${#ONLY[@]} -gt 0 ]]; then
+    local wanted=0
+    for only in "${ONLY[@]}"; do
+      [[ "$only" == "$symbol" ]] && wanted=1
+    done
+    [[ $wanted -eq 1 ]] || return 0
+  fi
+
   local chain_id="$2"
   local folio="$3"
   local owner_governor="$4"
@@ -28,6 +49,14 @@ generate_proposal() {
 
   local targets=()
   local calldatas=()
+
+  # 0. setTVLFee(dust), only where deprecateFolio() does not already stop the fee
+  if [[ "${DROP_TVL_FEE:-0}" == "1" ]]; then
+    local drop_fee_cd
+    drop_fee_cd=$(cast calldata "setTVLFee(uint256)" "$DUST_TVL_FEE")
+    targets+=("$folio")
+    calldatas+=("$drop_fee_cd")
+  fi
 
   # 1. deprecateFolio()
   local deprecate_cd
@@ -160,9 +189,48 @@ generate_proposal "SMEL" "1" \
   "0xc6625129c9df3314a4dd604845488f4ba62f9db8" \
   "0x7daaf7bc2ee8bf4c0ac7f37e6b6cfaeb3ed9a868"
 
+DROP_TVL_FEE=1 generate_proposal "DFX" "1" \
+  "0x188d12eb13a5eadd0867074ce8354b1ad6f4790b" \
+  "0x404859de65229b7596fe58784b6572bb3732dfac" \
+  "0x978d0c3e7e37b04972b9466d0ef989271c472560" \
+  "0xd2ee1058112585154dc91c957ce1620563c51396" \
+  "0x0e3b2ef9701d5ef230cb67ee8851ba3071cf557c" \
+  "0xe86399fe6d7007fdecb08a2ee1434ee677a04433" \
+  "0xc6625129c9df3314a4dd604845488f4ba62f9db8" \
+  "0x7daaf7bc2ee8bf4c0ac7f37e6b6cfaeb3ed9a868"
+
+DROP_TVL_FEE=1 generate_proposal "DGI" "1" \
+  "0x9a1741e151233a82cf69209a2f1bc7442b1fb29c" \
+  "0xdd36672d48caa6c8c45e49e83db266568446eefe" \
+  "0xc6b213c767c038096c8b6b0769d29e50a6364df2" \
+  "0x910b4d1060004ed035d6aa6d4768a76aa8d8d8d2" \
+  "0xe24e3dbbed0db2a9ac2c1d2ea54c6132dce181b7" \
+  "0xf163d77b8efc151757fecba3d463f3bac7a4d808" \
+  "0x6f1d6b86d4ad705385e751e6e88b0fdfdbadf298" \
+  "0x7daaf7bc2ee8bf4c0ac7f37e6b6cfaeb3ed9a868"
+
 # ──────────────────────────────────────────────
 # Base (chainId: 8453)
 # ──────────────────────────────────────────────
+
+DROP_TVL_FEE=1 generate_proposal "BGCI" "8453" \
+  "0x23418de10d422ad71c9d5713a2b8991a9c586443" \
+  "0x858c2c08b4984ad4f045f8bf6d85b916b723ed5b" \
+  "0xaffccd6c940178ad93dc31a9efff50eb7c700fd8" \
+  "0x3a1f432ad1f1a2012b2cdb2945aa0de7c5a26aba" \
+  "0x2330a29de3238b07b4a1db70a244a25b8f21ab91" \
+  "0xd8b0f4e54a8dac04e0a57392f5a630cedb99c940" \
+  "0x6f1d6b86d4ad705385e751e6e88b0fdfdbadf298" \
+  "0x7daaf7bc2ee8bf4c0ac7f37e6b6cfaeb3ed9a868"
+
+DROP_TVL_FEE=1 generate_proposal "CLX" "8453" \
+  "0x44551ca46fa5592bb572e20043f7c3d54c85cad7" \
+  "0x1c58617d79daee2f51da6c98186334431d338721" \
+  "0xd70c7bc924da9bedcf31d35c5fb65582e9ad0cbf" \
+  "0x8f288a46681af76512353a296edd389945faeeda" \
+  "0x4472f1f3ad832bed3fdef75ace6540c2f3e5a187" \
+  "0xd8b0f4e54a8dac04e0a57392f5a630cedb99c940" \
+  "0x7daaf7bc2ee8bf4c0ac7f37e6b6cfaeb3ed9a868"
 
 generate_proposal "AI" "8453" \
   "0xfe45eda533e97198d9f3deeda9ae6c147141f6f9" \
